@@ -1,0 +1,98 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Gem shop: @xhub/game-sdk example</title>
+  <style>
+    body { margin: 0; font: 16px system-ui, sans-serif; background: #1d2433; color: #e8ecf4; }
+    [hidden] { display: none !important; }
+    #game { min-height: 100vh; display: grid; grid-template-columns: minmax(0, 640px); justify-content: center; align-content: center; gap: 16px; padding: 16px; box-sizing: border-box; }
+    .shop { display: grid; gap: 12px; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); }
+    .item, form { background: #2a3347; border-radius: 12px; padding: 16px; display: grid; gap: 8px; }
+    button, input { font: inherit; padding: 10px 14px; border-radius: 8px; border: 0; }
+    button { background: #2a75d8; color: #fff; cursor: pointer; }
+    #status { min-height: 1.5em; color: #9fb0cc; }
+  </style>
+</head>
+<body>
+  <div id="game">
+    <h1>Gems: <span id="gems">-</span></h1>
+    <form id="signup" hidden>
+      <strong>Player profile</strong>
+      <input name="phone" placeholder="+79001234567" required>
+      <input name="email" type="email" placeholder="player@example.com" required>
+      <button>Start</button>
+    </form>
+    <div class="shop" id="shop" hidden>
+      <div class="item"><strong>100 gems</strong><span>A small pouch</span><button data-id="gems_100">Buy</button></div>
+      <div class="item"><strong>550 gems</strong><span>A chest</span><button data-id="gems_550">Buy</button></div>
+      <div class="item"><strong>1200 gems</strong><span>A vault</span><button data-id="gems_1200">Buy</button></div>
+    </div>
+    <p id="status"></p>
+  </div>
+  <script type="module">
+    import { httpGameBackend, mountXHubSheet } from '/sdk/web.js';
+
+    const $ = (id) => document.getElementById(id);
+    const token = () => localStorage.getItem('player_token');
+
+    const sheet = mountXHubSheet({
+      backend: httpGameBackend({ baseUrl: '/api', getToken: token }),
+      locale: navigator.language.startsWith('ru') ? 'ru' : 'en',
+      container: $('game'),
+    });
+
+    let watchUntil = 0;
+    const WATCH_AFTER_CLOSE_MS = 2 * 60_000;
+    setInterval(() => Date.now() < watchUntil && refresh(), 3_000);
+    document.addEventListener('visibilitychange', () => document.visibilityState === 'visible' && token() && refresh());
+
+    async function refresh() {
+      const res = await fetch('/api/me', { headers: { authorization: `Bearer ${token()}` } });
+      if (res.status === 401) return showSignup();
+      if (res.ok) $('gems').textContent = (await res.json()).gems;
+    }
+
+    function showSignup() {
+      $('signup').hidden = false;
+      $('shop').hidden = true;
+    }
+
+    $('signup').addEventListener('submit', async (event) => {
+      event.preventDefault();
+      const form = new FormData(event.target);
+      const res = await fetch('/api/players', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ phone: form.get('phone'), email: form.get('email') }),
+      });
+      if (!res.ok) return ($('status').textContent = 'Check the phone (+7...) and email');
+      localStorage.setItem('player_token', (await res.json()).token);
+      $('signup').hidden = true;
+      $('shop').hidden = false;
+      await refresh();
+    });
+
+    $('shop').addEventListener('click', async (event) => {
+      const button = event.target.closest('button[data-id]');
+      if (!button) return;
+      const item = button.closest('.item');
+      const display = { title: item.querySelector('strong').textContent, description: item.querySelector('span').textContent };
+      watchUntil = Infinity;
+      const result = await sheet.buy(button.dataset.id, display);
+      if (result.status === 'busy') return;
+      watchUntil = result.status === 'paid' ? 0 : Date.now() + WATCH_AFTER_CLOSE_MS;
+      $('status').textContent = `Sheet closed: ${result.status}${result.late_possible ? ', the payment may still arrive' : ''}`;
+      await refresh();
+    });
+
+    if (token()) {
+      $('shop').hidden = false;
+      await refresh();
+    } else {
+      showSignup();
+    }
+  </script>
+</body>
+</html>
